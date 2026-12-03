@@ -512,6 +512,7 @@ message SwitchStateResponse {
 
   fixed32 key = 1;
   bool state = 2;
+  bool missing_state = 4;
 }
 message SwitchCommandRequest {
   option (id) = 33;

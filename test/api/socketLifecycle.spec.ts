@@ -319,7 +319,7 @@ describe('EspDevice protocol handling', () => {
         respond(
             server,
             MessageTypes.SwitchStateResponse,
-            SwitchStateResponse.encode({ key: 42, state: true }).finish(),
+            SwitchStateResponse.encode({ key: 42, state: true, missingState: false }).finish(),
         );
         expect(await state).toMatchObject({ key: 42, state: true });
     });
@@ -692,7 +692,7 @@ describe('EspDevice protocol handling', () => {
         respond(
             server,
             MessageTypes.SwitchStateResponse,
-            SwitchStateResponse.encode({ key: 203, state: true }).finish(),
+            SwitchStateResponse.encode({ key: 203, state: true, missingState: false }).finish(),
         );
         respond(
             server,
