@@ -41,6 +41,61 @@ describe('SwitchComponent', () => {
         expect(component.status).toBe(true);
     });
 
+    it('distinguishes reported on and off from missing state without changing status', () => {
+        expect(component.currentStatus).toBeUndefined();
+        expect(component.ready).toBe(false);
+        expect(component.status).toBe(false);
+        state.next({ key: listEntity.key });
+        expect(component.currentStatus).toBe(false);
+        expect(component.status).toBe(false);
+
+        state.next({ key: listEntity.key, state: true, missingState: true });
+        expect(component.ready).toBe(true);
+        expect(component.currentStatus).toBeUndefined();
+        expect(component.status).toBe(true);
+
+        state.next({ key: listEntity.key, state: false, missingState: false });
+        expect(component.currentStatus).toBe(false);
+        expect(component.status).toBe(false);
+        state.next({ key: listEntity.key, state: true });
+        expect(component.currentStatus).toBe(true);
+        expect(component.status).toBe(true);
+        state.next({ key: listEntity.key, state: false, missingState: true });
+        expect(component.currentStatus).toBeUndefined();
+        expect(component.status).toBe(false);
+    });
+
+    it('deduplicates identical frames but emits missing-state transitions', () => {
+        const events: SwitchStateEvent[] = [];
+        const subscription = component.state$.subscribe((event) => events.push(event));
+        state.next({ key: listEntity.key, state: true, missingState: true });
+        state.next({ key: listEntity.key, state: true, missingState: true });
+        state.next({ key: listEntity.key, state: true, missingState: false });
+        state.next({ key: listEntity.key, state: true, missingState: false });
+        state.next({ key: listEntity.key, state: true, missingState: true });
+        expect(events).toEqual([
+            { key: listEntity.key, state: true, missingState: true },
+            { key: listEntity.key, state: true, missingState: false },
+            { key: listEntity.key, state: true, missingState: true },
+        ]);
+        subscription.unsubscribe();
+    });
+
+    it('retains its last state across rebind and adopts the new stream', () => {
+        const replacement = new Subject<SwitchStateEvent>();
+        state.next({ key: listEntity.key, state: true, missingState: false });
+        component.rebind({ entity: listEntity, state$: replacement });
+        expect(component.ready).toBe(true);
+        expect(component.currentStatus).toBe(true);
+        state.next({ key: listEntity.key, state: false });
+        expect(component.currentStatus).toBe(true);
+        replacement.next({ key: listEntity.key, state: true, missingState: true });
+        expect(component.currentStatus).toBeUndefined();
+        expect(component.status).toBe(true);
+        replacement.next({ key: listEntity.key, state: false });
+        expect(component.currentStatus).toBe(false);
+    });
+
     it('says that it is a switch', () => {
         expect(component.type).toBe('switch');
     });

@@ -37,13 +37,11 @@ export interface BinarySensorStateEvent extends StateEvent {
     missingState?: boolean;
 }
 
-/**
- * The switch state frame. Unlike the binary sensor, the repo's
- * SwitchStateResponse does not model the wire's missing_state field, so no
- * flag is advertised here.
- */
+/** The switch state frame as reported by the device. */
 export interface SwitchStateEvent extends StateEvent {
     state?: boolean;
+    /** True while the device reports that its state is missing. */
+    missingState?: boolean;
 }
 
 export interface CoverStateEvent extends StateEvent {
