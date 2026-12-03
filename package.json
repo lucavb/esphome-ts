@@ -39,7 +39,7 @@
         "test:coverage": "vitest run --coverage",
         "prepack": "npm run cbuild",
         "semantic-release": "semantic-release",
-        "prepare": "husky"
+        "prepare": "npm run build && husky"
     },
     "keywords": [
         "esphome",
