@@ -1104,6 +1104,7 @@ export interface ListEntitiesSwitchResponse {
 export interface SwitchStateResponse {
   key: number;
   state: boolean;
+  missingState: boolean;
 }
 
 export interface SwitchCommandRequest {
@@ -5531,7 +5532,7 @@ export const ListEntitiesSwitchResponse: MessageFns<ListEntitiesSwitchResponse> 
 };
 
 function createBaseSwitchStateResponse(): SwitchStateResponse {
-  return { key: 0, state: false };
+  return { key: 0, state: false, missingState: false };
 }
 
 export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
@@ -5541,6 +5542,9 @@ export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
     }
     if (message.state !== false) {
       writer.uint32(16).bool(message.state);
+    }
+    if (message.missingState !== false) {
+      writer.uint32(32).bool(message.missingState);
     }
     return writer;
   },
@@ -5574,6 +5578,14 @@ export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
             message.state = reader.bool();
             continue;
           }
+          case 4: {
+            if (tag !== 32) {
+              break;
+            }
+
+            message.missingState = reader.bool();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -5590,6 +5602,11 @@ export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
     return {
       key: isSet(object.key) ? globalThis.Number(object.key) : 0,
       state: isSet(object.state) ? globalThis.Boolean(object.state) : false,
+      missingState: isSet(object.missingState)
+        ? globalThis.Boolean(object.missingState)
+        : isSet(object.missing_state)
+        ? globalThis.Boolean(object.missing_state)
+        : false,
     };
   },
 
@@ -5601,6 +5618,9 @@ export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
     if (message.state !== false) {
       obj.state = message.state;
     }
+    if (message.missingState !== false) {
+      obj.missingState = message.missingState;
+    }
     return obj;
   },
 
@@ -5611,6 +5631,7 @@ export const SwitchStateResponse: MessageFns<SwitchStateResponse> = {
     const message = createBaseSwitchStateResponse();
     message.key = object.key ?? 0;
     message.state = object.state ?? false;
+    message.missingState = object.missingState ?? false;
     return message;
   },
 };

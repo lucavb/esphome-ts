@@ -12,6 +12,7 @@ import {
     CoverOperation,
     FanDirection,
     FanSpeed,
+    FanStateResponse,
     LegacyCoverState,
     ListEntitiesBinarySensorResponse,
     ListEntitiesClimateResponse,
@@ -33,7 +34,7 @@ import {
     SensorComponent,
     SwitchComponent,
 } from '../../src/components';
-import { type StateResponses } from '../../src/components/componentKinds';
+import { decodeState, type StateResponses } from '../../src/components/componentKinds';
 import { ComponentTable, fallbackEntityId, type ListFrameOutcome } from '../../src/components/componentTable';
 import { emptyCommandInterface } from '../../src/components/commandInterface';
 import { type SwitchStateEvent } from '../../src/components/states';
@@ -78,6 +79,35 @@ const switchPayload = (overrides: Partial<ListEntitiesSwitchResponse> = {}): Uin
 
 describe('ComponentTable', () => {
     describe('creation', () => {
+        it('routes a wire missing-state transition to a switch and its subscribers', () => {
+            const harness = makeTable();
+            const outcome = apply(harness, MessageTypes.ListEntitiesSwitchResponse, switchPayload());
+            const toggle = harness.table.byId[outcome.id] as SwitchComponent;
+            const events: SwitchStateEvent[] = [];
+            const subscription = toggle.state$.subscribe((event) => events.push(event));
+            const deliver = (bytes: number[]): void => {
+                const decoded = decodeState(readData(MessageTypes.SwitchStateResponse, new Uint8Array(bytes)));
+                expect(decoded).toBeDefined();
+                if (decoded) harness.stateEvents$.next(decoded);
+            };
+
+            expect(toggle.currentStatus).toBeUndefined();
+            deliver([0x0d, 0x20, 0x00, 0x00, 0x00, 0x10, 0x01, 0x20, 0x01]);
+            expect(toggle.ready).toBe(true);
+            expect(toggle.currentStatus).toBeUndefined();
+            expect(toggle.status).toBe(true);
+            deliver([0x0d, 0x20, 0x00, 0x00, 0x00]);
+            expect(toggle.currentStatus).toBe(false);
+            deliver([0x0d, 0x20, 0x00, 0x00, 0x00, 0x10, 0x01]);
+            expect(toggle.currentStatus).toBe(true);
+            expect(events).toEqual([
+                { key: 32, state: true, missingState: true },
+                { key: 32, state: false, missingState: false },
+                { key: 32, state: true, missingState: false },
+            ]);
+            subscription.unsubscribe();
+        });
+
         it('creates a switch component and wires its state', () => {
             const harness = makeTable();
 
@@ -91,7 +121,7 @@ describe('ComponentTable', () => {
             expect(toggle.name).toBe('Kitchen switch');
             expect(toggle.key).toBe(32);
 
-            harness.stateEvents$.next({ key: 32, state: true });
+            harness.stateEvents$.next({ key: 32, state: true, missingState: false });
             expect(toggle.status).toBe(true);
         });
 
@@ -196,14 +226,16 @@ describe('ComponentTable', () => {
             expect(component.supportedPresetModes).toEqual(['auto', 'sleep']);
             expect(component.ready).toBe(false);
 
-            harness.stateEvents$.next({
-                key: 10,
-                state: true,
-                speedLevel: 2,
-                oscillating: true,
-                direction: FanDirection.FAN_DIRECTION_REVERSE,
-                presetMode: 'sleep',
-            });
+            harness.stateEvents$.next(
+                FanStateResponse.fromPartial({
+                    key: 10,
+                    state: true,
+                    speedLevel: 2,
+                    oscillating: true,
+                    direction: FanDirection.FAN_DIRECTION_REVERSE,
+                    presetMode: 'sleep',
+                }),
+            );
             expect(component.ready).toBe(true);
             expect(component.status).toBe(true);
             expect(component.speedLevel).toBe(2);
@@ -229,7 +261,9 @@ describe('ComponentTable', () => {
             const component = harness.table.byId[outcome.id] as FanComponent;
             expect(component.speedCount).toBe(3);
 
-            harness.stateEvents$.next({ key: 13, state: true, speed: FanSpeed.FAN_SPEED_HIGH });
+            harness.stateEvents$.next(
+                FanStateResponse.fromPartial({ key: 13, state: true, speed: FanSpeed.FAN_SPEED_HIGH }),
+            );
             expect(component.speedLevel).toBe(3);
             expect(component.speedPercentage).toBe(100);
         });
@@ -376,7 +410,7 @@ describe('ComponentTable', () => {
             expect(component.deviceClass).toBe('door');
             expect(component.ready).toBe(false);
 
-            harness.stateEvents$.next({ key: 12, state: true });
+            harness.stateEvents$.next({ key: 12, state: true, missingState: false });
             expect(component.ready).toBe(true);
             expect(component.status).toBe(true);
         });
@@ -399,9 +433,9 @@ describe('ComponentTable', () => {
 
             const received: SwitchStateEvent[] = [];
             component.state$.subscribe((state) => received.push(state));
-            harness.stateEvents$.next({ key: 42, state: true });
-            harness.stateEvents$.next({ key: 32, state: false });
-            expect(received).toEqual([{ key: 32, state: false }]);
+            harness.stateEvents$.next({ key: 42, state: true, missingState: false });
+            harness.stateEvents$.next({ key: 32, state: false, missingState: false });
+            expect(received).toEqual([{ key: 32, state: false, missingState: false }]);
         });
 
         it('uses deterministic key-based IDs for empty object IDs across every kind', () => {

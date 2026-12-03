@@ -1,4 +1,5 @@
 import { type ReadData } from '../../src/api/framer';
+import { BinaryReader } from '@bufbuild/protobuf/wire';
 import {
     BinarySensorStateResponse,
     ClimateAction,
@@ -44,6 +45,46 @@ const switchPayload = (overrides: Partial<ListEntitiesSwitchResponse> = {}): Uin
 
 describe('componentKinds', () => {
     describe('decodeState', () => {
+        it('decodes the switch missing-state flag from wire field 4', () => {
+            const payload = new Uint8Array([0x0d, 0x06, 0x00, 0x00, 0x00, 0x10, 0x01, 0x20, 0x01]);
+            expect(decodeState(readData(MessageTypes.SwitchStateResponse, payload))).toMatchObject({
+                key: 6,
+                state: true,
+                missingState: true,
+            });
+        });
+
+        it('defaults the missing-state flag for older switch frames and ignores field 3', () => {
+            const legacyOn = new Uint8Array([0x0d, 0x06, 0x00, 0x00, 0x00, 0x10, 0x01]);
+            const legacyOff = new Uint8Array([0x0d, 0x06, 0x00, 0x00, 0x00]);
+            expect(SwitchStateResponse.decode(legacyOn)).toEqual({ key: 6, state: true, missingState: false });
+            expect(SwitchStateResponse.decode(legacyOff)).toEqual({ key: 6, state: false, missingState: false });
+            expect(SwitchStateResponse.decode(new Uint8Array([0x18, 0x01])).missingState).toBe(false);
+            expect(SwitchStateResponse.encode({ key: 6, state: true, missingState: false }).finish()).toEqual(legacyOn);
+            expect(SwitchStateResponse.encode({ key: 6, state: true, missingState: true }).finish()).toEqual(
+                new Uint8Array([...legacyOn, 0x20, 0x01]),
+            );
+        });
+
+        it('retains the switch decoder recursion limit and restores depth after decoding', () => {
+            const reader = Object.assign(new BinaryReader(new Uint8Array([0x20, 0x01])), {
+                __tsProtoDecodeDepth: 99,
+            });
+            expect(SwitchStateResponse.decode(reader).missingState).toBe(true);
+            expect(reader.__tsProtoDecodeDepth).toBe(99);
+            reader.__tsProtoDecodeDepth = 100;
+            expect(() => SwitchStateResponse.decode(reader)).toThrow('protobuf decode recursion limit exceeded');
+            expect(reader.__tsProtoDecodeDepth).toBe(100);
+        });
+
+        it('drops truncated missing-state frames and restores decoder depth after an error', () => {
+            const payload = new Uint8Array([0x20]);
+            const reader = Object.assign(new BinaryReader(payload), { __tsProtoDecodeDepth: 7 });
+            expect(() => SwitchStateResponse.decode(reader)).toThrow();
+            expect(reader.__tsProtoDecodeDepth).toBe(7);
+            expect(decodeState(readData(MessageTypes.SwitchStateResponse, payload))).toBeUndefined();
+        });
+
         it('decodes every supported state response', () => {
             const binary = decodeState(
                 readData(
@@ -127,7 +168,7 @@ describe('componentKinds', () => {
             const toggle = decodeState(
                 readData(
                     MessageTypes.SwitchStateResponse,
-                    SwitchStateResponse.encode({ key: 6, state: false }).finish(),
+                    SwitchStateResponse.encode({ key: 6, state: false, missingState: false }).finish(),
                 ),
             );
             expect(toggle).toMatchObject({ key: 6, state: false });

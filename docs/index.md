@@ -202,7 +202,21 @@ levels.
 ### Switch
 
 - turn on, turn off
-- get status
+- get `status` (the legacy boolean) or `currentStatus` (`boolean | undefined`)
+
+`currentStatus` is undefined before the first state frame or while a frame has
+`missingState: true`, even if its `state` is true. Otherwise it reports on/off;
+an absent `state` in a manually supplied event defaults to false. `status` is
+unchanged for compatibility: it returns false before the first frame and reflects
+the raw state boolean even when that state is missing. `state$` exposes
+`missingState` and still emits on a missing-state change (identical events are
+deduplicated); `ready` means a frame arrived, not that its state is known.
+
+Older firmware may not send `missing_state`, so the protobuf default is false;
+its placeholder off cannot be distinguished from a real off. Re-discovery
+retains the component and its last state until a new frame arrives: neither
+`currentStatus` nor `ready` establishes that the device is online or the state
+is fresh. Check device liveness separately.
 
 ### Sensor
 

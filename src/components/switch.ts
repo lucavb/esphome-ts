@@ -10,6 +10,12 @@ export class SwitchComponent extends BaseComponent<ListEntity, SwitchStateEvent>
         return !!state?.state;
     }
 
+    /** The reported state, or undefined before a frame or while it is missing. */
+    get currentStatus(): boolean | undefined {
+        const state = this.state.getValue();
+        return !state || state.missingState ? undefined : !!state.state;
+    }
+
     public turnOn(): void {
         this.queueCommand(
             MessageTypes.SwitchCommandRequest,
