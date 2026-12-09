@@ -1,10 +1,10 @@
-import { BaseComponent } from './base';
+import { BooleanStateComponent } from './booleanState';
 import { type ComponentType, type ListEntity } from './entities';
 import { type SwitchStateEvent } from './states';
 import { MessageTypes } from '../api/requestResponseMatching';
 import { SwitchCommandRequest } from '../api/protobuf/api';
 
-export class SwitchComponent extends BaseComponent<ListEntity, SwitchStateEvent> {
+export class SwitchComponent extends BooleanStateComponent<ListEntity, SwitchStateEvent> {
     get status(): boolean {
         const state = this.state.getValue();
         return !!state?.state;

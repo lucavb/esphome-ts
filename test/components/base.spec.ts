@@ -1,6 +1,6 @@
 import { BaseComponent, type LightStateEvent } from '../../src';
 import { type ComponentType, type LightEntity } from '../../src/components/entities';
-import { Subject } from 'rxjs';
+import { Observable, Subject } from 'rxjs';
 import { MessageTypes } from '../../src/api/requestResponseMatching';
 import { DebugConnection } from '../testHelpers/debugConnection';
 
@@ -11,6 +11,14 @@ class DemoComponent extends BaseComponent {
 
     sendSomething(): void {
         this.queueCommand(MessageTypes.ConnectRequest, () => new Uint8Array([]));
+    }
+
+    publishDirectly(key: number): void {
+        this.state.next({ key });
+    }
+
+    completeState(): void {
+        this.state.complete();
     }
 }
 
@@ -31,6 +39,24 @@ describe('BaseComponent', () => {
 
     beforeEach(() => {
         component = new DemoComponent(listEntity, states, debugConnection);
+    });
+
+    it('publishes protected subject updates from subclasses on state$', () => {
+        const events: number[] = [];
+        component.state$.subscribe((state) => events.push(state.key));
+        component.publishDirectly(123);
+        expect(events).toEqual([123]);
+    });
+
+    it('completes state$ when a subclass completes its protected subject', () => {
+        let completed = false;
+        component.state$.subscribe({
+            complete: () => {
+                completed = true;
+            },
+        });
+        component.completeState();
+        expect(completed).toBe(true);
     });
 
     it('responds with the name', () => {
@@ -78,6 +104,20 @@ describe('BaseComponent', () => {
         expect(replacement.observed).toBe(false);
     });
 
+    it('does not attach an obsolete stream after teardown triggers a nested rebind', () => {
+        const stale = new Subject<LightStateEvent>();
+        const latest = new Subject<LightStateEvent>();
+        const old = new Observable<LightStateEvent>(() => () => {
+            rebound.rebind({ state$: latest, entity: { ...listEntity, name: 'latest' } });
+        });
+        const rebound = new DemoComponent(listEntity, old, debugConnection);
+        rebound.rebind({ state$: stale, entity: { ...listEntity, name: 'obsolete' } });
+        expect(rebound.name).toBe('latest');
+        expect(stale.observed).toBe(false);
+        expect(latest.observed).toBe(true);
+        rebound.terminate();
+    });
+
     it('keeps provideStateObservable as a deprecated delegate', () => {
         const original = new Subject<LightStateEvent>();
         const replacement = new Subject<LightStateEvent>();
@@ -88,6 +128,17 @@ describe('BaseComponent', () => {
         expect(original.observed).toBe(false);
         replacement.next({ key: listEntity.key, brightness: 12 });
         expect(legacy.ready).toBe(true);
+    });
+
+    it('cancels queued commands and ignores new commands after termination', () => {
+        const before = debugConnection.calls.length;
+        component.sendSomething();
+        component.sendSomething();
+        expect(debugConnection.calls.length).toBe(before + 1);
+        component.terminate();
+        states.next({ key: listEntity.key });
+        component.sendSomething();
+        expect(debugConnection.calls.length).toBe(before + 1);
     });
 
     it('unblocks the command pipeline after the 30s timeout', async () => {

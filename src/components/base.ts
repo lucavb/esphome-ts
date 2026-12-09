@@ -24,12 +24,67 @@ const shallowEqualStates = <S extends StateEvent>(previous: S, current: S): bool
     );
 };
 
+/** Retain BehaviorSubject's subclass API while suppressing superseded broadcasts. */
+class VersionedState<S> extends BehaviorSubject<S | undefined> {
+    private revision = 0;
+    private readonly updates = new BehaviorSubject<{ state: S; revision: number } | undefined>(undefined);
+
+    constructor() {
+        super(undefined);
+    }
+
+    public override next(state: S | undefined): void {
+        const revision = ++this.revision;
+        super.next(state);
+        if (!this.isStopped && revision === this.revision) {
+            this.updates.next(state === undefined ? undefined : { state, revision });
+        }
+    }
+
+    public override complete(): void {
+        super.complete();
+        this.updates.complete();
+    }
+
+    public override error(error: unknown): void {
+        super.error(error);
+        this.updates.error(error);
+    }
+
+    public invalidateDelivery(): void {
+        this.revision++;
+    }
+
+    public readonly published$ = new Observable<S>((subscriber) => {
+        let replay = true;
+        return this.updates.subscribe({
+            next: (update) => {
+                const isReplay = replay;
+                replay = false;
+                if (isReplay) {
+                    // The underlying subject is updated before fresh-state callbacks
+                    // run; the published multicast may still hold the prior report.
+                    const current = this.getValue();
+                    if (current !== undefined) subscriber.next(current);
+                } else if (update && update.revision === this.revision) {
+                    subscriber.next(update.state);
+                }
+            },
+            error: (error: unknown) => subscriber.error(error),
+            complete: () => subscriber.complete(),
+        });
+    });
+}
+
 export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends StateEvent = StateEvent> {
-    protected readonly state = new BehaviorSubject<S | undefined>(undefined);
+    private readonly versionedState = new VersionedState<S>();
+    protected readonly state: BehaviorSubject<S | undefined> = this.versionedState;
     public readonly state$: Observable<S>;
     private readonly terminatePreviousStateSubscription = new Subject<void>();
+    private bindingRevision = 0;
 
     private readonly commandInPipeline: BehaviorSubject<boolean>;
+    private disposed = false;
 
     protected readonly teardown = new Subject<void>();
 
@@ -39,8 +94,7 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
         private readonly commandInterface: CommandInterface,
     ) {
         this.commandInPipeline = new BehaviorSubject<boolean>(false);
-        this.state$ = this.state.pipe(
-            filter((state?: S): state is S => state !== undefined),
+        this.state$ = this.versionedState.published$.pipe(
             // ESPHome re-sends identical states (e.g. a sensor polling a stable
             // reading): shallow-compare the flat state events so subscribers only
             // observe actual changes. Object.is is used per field so an identical
@@ -65,6 +119,7 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
      * production caller.
      */
     public rebind(update: Readonly<{ state$: Observable<S>; entity: L }>): void {
+        if (this.disposed) return;
         this.listEntity = update.entity;
         this.attachState(update.state$);
     }
@@ -79,8 +134,16 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
         this.attachState(state$);
     }
 
+    /** @internal Discard in-flight broadcasts from an invalidated session. */
+    protected invalidateStateDelivery(): void {
+        this.versionedState.invalidateDelivery();
+    }
+
     private attachState(state$: Observable<S>): void {
+        if (this.disposed) return;
+        const revision = ++this.bindingRevision;
         this.terminatePreviousStateSubscription.next();
+        if (this.disposed || revision !== this.bindingRevision) return;
         state$
             .pipe(
                 tap((state: S) => this.state.next(state)),
@@ -93,6 +156,11 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
 
     public get ready(): boolean {
         return this.state.getValue() !== undefined;
+    }
+
+    /** @internal Whether this instance has been permanently terminated. */
+    public get isTerminated(): boolean {
+        return this.disposed;
     }
 
     public get name(): string {
@@ -108,6 +176,9 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
     }
 
     public terminate(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.bindingRevision++;
         this.teardown.next();
     }
 
@@ -116,6 +187,7 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
         dataFn: () => Uint8Array | undefined,
         disableSerialise: boolean = false,
     ): void {
+        if (this.disposed) return;
         this.commandInPipeline
             .pipe(
                 filter((x: boolean) => !x || disableSerialise),
@@ -125,10 +197,10 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
                     // is built (e.g. the light changed mode); returning
                     // undefined drops it instead of sending a stale payload.
                     const data = dataFn();
-                    if (data === undefined) {
+                    if (data === undefined || this.disposed) {
                         return;
                     }
-                    this.commandInterface.sendEspMessage(type, data);
+                    this.commandInterface.sendEspMessage(type, data, this.teardown);
                     this.commandInPipeline.next(true);
                 }),
                 takeUntil(this.teardown),

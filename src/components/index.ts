@@ -1,5 +1,6 @@
 export { BaseComponent } from './base';
 export { BinarySensorComponent } from './binarySensor';
+export { type FreshBooleanState } from './booleanState';
 export { BinarySensorTypes } from './binarySensorTypes';
 export { ClimateComponent } from './climate';
 export { type CommandInterface } from './commandInterface';

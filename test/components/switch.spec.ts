@@ -34,6 +34,18 @@ describe('SwitchComponent', () => {
         expect(debugConnection.calls[0][0]).toBe(MessageTypes.SwitchCommandRequest);
     });
 
+    it('keeps commands available until standalone termination and blocks them thereafter', () => {
+        component.turnOn();
+        expect(debugConnection.calls).toHaveLength(1);
+        component.freshState$.subscribe((fresh) => {
+            if (fresh.status === 'stale') component.turnOff();
+        });
+        component.terminate();
+        component.turnOn();
+        component.terminate();
+        expect(debugConnection.calls).toHaveLength(1);
+    });
+
     it('returns the state', () => {
         state.next({ key: listEntity.key });
         expect(component.status).toBe(false);

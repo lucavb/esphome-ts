@@ -126,16 +126,18 @@ export class EspDevice {
             encryptionKey: options?.encryptionKey,
         });
         this.client = new Client(this.socket);
-        this.stateEvents$ = this.socket.espData$.pipe(
+        const wireStateEvents$ = this.socket.espData$.pipe(
             filter((data: ReadData) => isStateResponse(data.type)),
-            map((data: ReadData) => decodeState(data)),
-            filter((parsed): parsed is StateResponses => !!parsed),
+            map((data: ReadData) => ({ type: data.type, state: decodeState(data) })),
+            filter((parsed): parsed is { type: MessageTypes; state: StateResponses } => !!parsed.state),
             // One decode shared by all components: without this, every discovered
             // component re-runs the filter+decode chain for the same state frame.
             share(),
         );
+        this.stateEvents$ = wireStateEvents$.pipe(map((event) => event.state));
         this.componentTable = new ComponentTable({
             stateEvents$: this.stateEvents$,
+            wireStateEvents$,
             connection: this.socket,
             apiVersion: this.apiVersion,
         });
@@ -145,6 +147,11 @@ export class EspDevice {
         // connection and its retries.
         this.watchHandshakeErrors();
         this.watchDeviceMessages();
+        this.subscription.add(
+            this.socket.sessionConnected$.subscribe((connected) => {
+                this.componentTable.setConnected(connected);
+            }),
+        );
         this.watchConnection();
         this.retryFailedConnections();
         this.alive$ = this.createLivenessObservable();
@@ -208,15 +215,18 @@ export class EspDevice {
 
     private watchConnection(): void {
         this.subscription.add(
-            this.socket.connected$
+            this.socket.sessionConnected$
                 .pipe(
-                    distinctUntilChanged(),
                     tap((connected: boolean) => {
                         if (connected) {
                             this.handshakeRetryPending = false;
                             return;
                         }
-                        if (!this.terminalFailure && !this.handshakeRetryPending) {
+                        if (
+                            !this.terminalFailure &&
+                            !this.handshakeRetryPending &&
+                            !this.socket.hasDisconnectFailure()
+                        ) {
                             this.socket.open();
                         }
                     }),
@@ -308,9 +318,10 @@ export class EspDevice {
     }
 
     public terminate(): void {
+        this.socket.disableCommands();
+        this.subscription.unsubscribe();
         this.componentTable.terminate();
         this.client.terminate();
-        this.subscription.unsubscribe();
         this.errors.complete();
         this.socket.terminate();
     }
