@@ -13,7 +13,10 @@ import { type Observable } from 'rxjs';
  * - `connected$`: hot state stream that MUST emit its current value synchronously to every new
  *   subscriber (e.g. a BehaviorSubject seeded false pre-connect) — `EspDevice` drives its initial
  *   `open()` from the synchronous seed; a plain hot Subject or cold observable silently never
- *   connects. Never completes.
+ *   connects. Never completes. A subscriber registered before EspDevice can observe a
+ *   disconnect before EspDevice does; no transport generation or pre-notification
+ *   lifecycle ordering is provided. To avoid stale freshness reads or lost traffic, earlier
+ *   subscribers must not synchronously read component state, reconnect, or deliver traffic.
  * - `chunks$`: hot, no emission while disconnected, never completes.
  * - `error$`: hot, never completes — late errors after `terminate()` keep arriving.
  */

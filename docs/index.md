@@ -90,6 +90,73 @@ probably only be used to call the methods on the component itself.
 Identical re-sent states are de-duplicated: `state$` emits only when the state
 actually changes.
 
+### Boolean state validity and connection freshness
+
+`BinarySensorComponent` and `SwitchComponent` additionally expose `freshState`
+(the current snapshot) and `freshState$` (a synchronous current snapshot on
+subscription followed by reports and invalidations). `FreshBooleanState` is
+exported from the package root. Its `status` is:
+
+- `unknown`: no usable report has been observed yet;
+- `stale`: the library observed a device disconnection, or the component was terminated;
+- `missing`: a report in the current session explicitly said `missingState`;
+- `valid`: a report in the library's observed current session supplied `value: boolean`.
+
+Valid reports normally emit, including a first report identical to the prior session.
+This is a current-state stream, not an event log: if a subscriber synchronously
+causes a newer report or invalidation, later subscribers may skip the superseded
+snapshot.
+The stream stays up to date even with no subscribers and completes on component
+termination, after emitting a stale snapshot; subscriptions made after termination
+complete without emitting. A report with a different wire response type is not
+accepted just because its numeric key matches the entity.
+`freshStatus` and `freshStatus$` are convenience views which return or emit
+`undefined` for all non-valid states. Use `freshState$` if distinguishing stale,
+missing, and unknown matters. When the library receives a disconnection, it
+synchronously invalidates all managed boolean components before notifying
+freshness subscribers. After that invalidation, reconnecting does not make an old
+value valid. On rediscovery a live retained instance keeps its subscription; a
+terminated instance is replaced, and its subscribers must subscribe to the new
+instance.
+
+```typescript
+const sw = device.components['test_switch'] as SwitchComponent;
+const sub = sw.freshState$.subscribe((state) => {
+    if (state.status === 'valid') console.log(state.value);
+    else console.log('not usable:', state.status);
+});
+// Later: sub.unsubscribe(); device.terminate();
+```
+
+The existing `state$`, `ready`, `status`, and switch `currentStatus` keep their
+legacy semantics and can expose a retained value while disconnected. Standalone
+components constructed without an `EspDevice` cannot observe connection changes:
+their freshness only reflects reports provided to them and termination. Fresh
+means a report arrived in the library's observed current transport session, not
+that its physical reading is current: no per-entity age limit is enforced, and `alive$` watchdog
+expiry without transport disconnect does not invalidate it. Firmware that does
+not send `missingState` cannot distinguish a placeholder from a valid default.
+This API does not make discovery transactional and does not change command
+queuing during a disconnection. Terminating a component (including when discovery replaces it
+with a different kind) cancels pending commands and prevents future commands
+from that terminated instance. `EspSocket` also cancels that component's sends
+still waiting for transport readiness; it cannot recall frames already written.
+Custom `CommandInterface` implementations must honor the optional cancellation
+observable to cancel their own pending sends.
+
+The current boolean `Connection.connected$` contract does **not** guarantee
+invalidation at the instant the transport disconnects: an earlier subscriber can
+run before the library receives any notification and can still read a stale value
+as valid. If that subscriber synchronously reconnects, the nested `true` is
+indistinguishable from an ordinary duplicate `true` until the older `false`
+arrives. The library then invalidates the cached value and restarts its codec,
+but cannot undo reads or traffic in the intervening window; reports delivered in
+that window may also be lost. Adapters requiring stronger freshness guarantees
+must not synchronously read component state, reconnect, or deliver traffic from
+earlier connection-state subscribers. A full guarantee would require an
+adapter-provided monotonic generation or an ordered lifecycle notification
+delivered before those subscribers; the current interface provides neither.
+
 ### Light component
 
 Supports the following commands:

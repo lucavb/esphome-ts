@@ -21,6 +21,7 @@ import {
     ListEntitiesDoneResponse,
     ListEntitiesSwitchResponse,
     SwitchCommandRequest,
+    SwitchStateResponse,
 } from '../../../src/api/protobuf/api';
 import { fallbackEntityId } from '../../../src/components/componentTable';
 import { SwitchComponent } from '../../../src/components';
@@ -146,6 +147,60 @@ describe('EspDevice with API encryption', () => {
         await flush();
     };
 
+    it('accepts a synchronous state response to a queued command during Noise reconnect', async () => {
+        let synchronousReconnect = false;
+        const original = connection;
+        connection = {
+            ...original,
+            write(data): void {
+                original.write(data);
+                if (!synchronousReconnect) return;
+                const result = encryptedServer.receive(Buffer.from(data));
+                for (const write of result.writes) driver.push(Buffer.from(write));
+                for (const frame of result.frames) {
+                    if (frame.type === MessageTypes.SwitchCommandRequest) {
+                        const request = SwitchCommandRequest.decode(frame.payload);
+                        driver.push(
+                            Buffer.from(
+                                encryptedServer.seal(
+                                    MessageTypes.SwitchStateResponse,
+                                    SwitchStateResponse.encode({
+                                        key: request.key,
+                                        state: request.state,
+                                        missingState: false,
+                                    }).finish(),
+                                ),
+                            ),
+                        );
+                    }
+                }
+            },
+        };
+        device = new EspDevice('localhost', '', 6053, { connection, encryptionKey });
+        driver.connect();
+        await completeSession();
+        const power = device.components[fallbackEntityId(42)] as SwitchComponent;
+        driver.push(
+            Buffer.from(
+                encryptedServer.seal(
+                    MessageTypes.SwitchStateResponse,
+                    SwitchStateResponse.encode({ key: 42, state: false, missingState: false }).finish(),
+                ),
+            ),
+        );
+        const seen: (boolean | undefined)[] = [];
+        power.freshStatus$.subscribe((value) => seen.push(value));
+        driver.disconnect();
+        power.turnOn();
+        expect(power.freshState.status).toBe('stale');
+        encryptedServer = new NoiseServer({ psk, name: 'kitchen', mac: 'AA:BB:CC:DD:EE:FF' });
+        synchronousReconnect = true;
+        driver.connect();
+        expect(power.status).toBe(true);
+        expect(power.freshStatus).toBe(true);
+        expect(seen).toEqual([false, undefined, true]);
+    });
+
     it('rejects a malformed encryption key at construction', () => {
         expect(() => new EspSocket('localhost', 6053, { encryptionKey: 'not a key' })).toThrow(
             InvalidEncryptionKeyFormatError,
@@ -217,6 +272,58 @@ describe('EspDevice with API encryption', () => {
         expect(decoded.key).toBe(42);
         expect(decoded.state).toBe(true);
         expect(opens).toBeGreaterThan(1);
+    });
+
+    it('restarts Noise after an earlier connection observer reconnects synchronously', async () => {
+        let armed = false;
+        const listener = connection.connected$.subscribe((connected) => {
+            if (!connected && armed) {
+                armed = false;
+                encryptedServer = new NoiseServer({ psk, name: 'kitchen', mac: 'AA:BB:CC:DD:EE:FF' });
+                driver.connect();
+            }
+        });
+        device = new EspDevice('localhost', '', 6053, { connection, encryptionKey });
+        driver.connect();
+        await completeSession();
+        armed = true;
+        driver.disconnect();
+        expect(await pump()).toEqual([]);
+        expect((await pump()).map(({ type }) => type)).toEqual([MessageTypes.HelloRequest]);
+        listener.unsubscribe();
+    });
+
+    it('cancels only terminated switch commands queued across a Noise handshake', async () => {
+        device = new EspDevice('localhost', '', 6053, { connection, encryptionKey });
+        driver.connect();
+        await completeSession();
+        driver.push(
+            Buffer.from(
+                encryptedServer.seal(
+                    MessageTypes.ListEntitiesSwitchResponse,
+                    ListEntitiesSwitchResponse.encode({
+                        ...ListEntitiesSwitchResponse.decode(new Uint8Array()),
+                        key: 43,
+                    }).finish(),
+                ),
+            ),
+        );
+        await flush();
+        const retired = device.components[fallbackEntityId(42)] as SwitchComponent;
+        const retained = device.components[fallbackEntityId(43)] as SwitchComponent;
+        driver.disconnect();
+        retired.turnOn();
+        retained.turnOff();
+        retired.turnOff();
+        retired.terminate();
+        encryptedServer = new NoiseServer({ psk, name: 'kitchen', mac: 'AA:BB:CC:DD:EE:FF' });
+        driver.connect();
+        expect(await pump()).toEqual([]);
+        const frames = await pump();
+        const commands = frames
+            .filter(({ type }) => type === MessageTypes.SwitchCommandRequest)
+            .map(({ payload }) => SwitchCommandRequest.decode(payload).key);
+        expect(commands).toEqual([43]);
     });
 
     it('carries the configured password on the encrypted ConnectRequest', async () => {

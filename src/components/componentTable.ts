@@ -1,7 +1,9 @@
-import { filter, type Observable } from 'rxjs';
+import { filter, map, type Observable } from 'rxjs';
 import { type ReadData } from '../api/framer';
+import { type MessageTypes } from '../api/requestResponseMatching';
 import { type ApiVersion } from '../api/protocolVersion';
 import { type BaseComponent } from './base';
+import { BooleanStateComponent } from './booleanState';
 import {
     componentTypeForListType,
     kindForListType,
@@ -13,6 +15,7 @@ import { type ListEntity } from './entities';
 
 export interface ComponentTableDeps {
     readonly stateEvents$: Observable<StateResponses>;
+    readonly wireStateEvents$?: Observable<Readonly<{ type: MessageTypes; state: StateResponses }>>;
     readonly connection: CommandInterface;
     readonly apiVersion: ApiVersion;
 }
@@ -39,6 +42,11 @@ export class ComponentTable {
     private readonly components: { [id: string]: BaseComponent } = {};
     private readonly keyById = new Map<string, number>();
     private readonly idByKey = new Map<number, string>();
+    private connected = true;
+    private generation = 0;
+    private stopped = false;
+    private readonly transactionByKey = new Map<number, symbol>();
+    private readonly retiring = new WeakSet<BaseComponent>();
 
     constructor(private readonly deps: ComponentTableDeps) {}
 
@@ -52,37 +60,75 @@ export class ComponentTable {
      * critical, so the device reports it instead of dropping the frame.
      */
     public applyListFrame(data: ReadData): ListFrameOutcome | undefined {
+        if (this.stopped) return undefined;
         const kind = kindForListType(data.type);
         if (kind === undefined) {
             return undefined;
         }
         const entity = kind.decodeEntity(data.payload);
+        const transaction = Symbol();
+        const generation = this.generation;
+        this.transactionByKey.set(entity.key, transaction);
+        const isCurrent = (): boolean =>
+            !this.stopped && this.generation === generation && this.transactionByKey.get(entity.key) === transaction;
         const { id, known } = this.resolveEntityIdentity(entity.objectId, entity.key);
-        const state$ = this.stateFor(entity.key);
+        const state$ = this.stateFor(entity.key, kind.stateType);
         const componentType = componentTypeForListType(data.type);
 
         if (!known) {
-            this.install(id, entity.key, kind, entity, state$);
-            return { status: 'created', id };
+            const installed = this.install(id, entity.key, kind, entity, state$, isCurrent);
+            return installed === undefined ? undefined : { status: 'created', id: installed };
         }
         const retained = this.components[id];
         if (retained === undefined) {
-            this.install(id, entity.key, kind, entity, state$);
-            return { status: 'created', id };
+            const installed = this.install(id, entity.key, kind, entity, state$, isCurrent);
+            return installed === undefined ? undefined : { status: 'created', id: installed };
         }
-        if (componentType !== undefined && retained.type !== componentType) {
-            retained.terminate();
-            this.install(id, entity.key, kind, entity, state$);
-            return { status: 'replaced', id };
+        if (
+            (componentType !== undefined && retained.type !== componentType) ||
+            this.retiring.has(retained) ||
+            retained.isTerminated
+        ) {
+            if (!this.retiring.has(retained)) {
+                this.retiring.add(retained);
+                retained.terminate();
+            }
+            if (!isCurrent() || this.components[id] !== retained) return undefined;
+            const installed = this.install(id, entity.key, kind, entity, state$, isCurrent);
+            return installed === undefined ? undefined : { status: 'replaced', id: installed };
         }
         retained.rebind({ state$, entity });
+        if (!isCurrent() || this.components[id] !== retained) return undefined;
         return { status: 'rebound', id };
     }
 
     /** Terminate every retained Component, leaving the table otherwise intact. */
     public terminate(): void {
+        this.stopped = true;
+        this.generation++;
+        this.connected = false;
+        for (const component of Object.values(this.components)) {
+            if (component instanceof BooleanStateComponent) component.setConnected(false, false);
+        }
         for (const component of Object.values(this.components)) {
             component.terminate();
+        }
+    }
+
+    public setConnected(connected: boolean): void {
+        if (connected !== this.connected) this.generation++;
+        this.connected = connected;
+        const components = Object.values(this.components).filter(
+            (component) => component instanceof BooleanStateComponent,
+        );
+        const invalidations = components.map((component) => ({
+            component,
+            snapshot: component.setConnected(connected, false),
+        }));
+        if (!connected) {
+            for (const { component, snapshot } of invalidations) {
+                if (snapshot) component.notifyFreshStatus(snapshot);
+            }
         }
     }
 
@@ -92,22 +138,36 @@ export class ComponentTable {
         kind: AnyComponentKind,
         entity: ListEntity,
         state$: Observable<StateResponses>,
-    ): void {
+        isCurrent: () => boolean,
+    ): string | undefined {
         // Define an own property instead of assigning: an object_id such as
         // "__proto__" would otherwise invoke the prototype setter and hide the
         // Component from byId and terminate(). The record keeps its normal
         // prototype, so the published dictionary shape is unchanged.
+        const component = kind.create(entity, state$, {
+            connection: this.deps.connection,
+            apiVersion: this.deps.apiVersion,
+        });
+        if (!isCurrent()) {
+            component.terminate();
+            return undefined;
+        }
+        // A different entity may have claimed this public id while the new
+        // component subscribed to its state source. Resolve that collision at
+        // commit time rather than overwriting the nested discovery.
+        if (this.keyById.has(id) && this.keyById.get(id) !== key) {
+            id = this.resolveEntityIdentity(entity.objectId, key).id;
+        }
         Object.defineProperty(this.components, id, {
-            value: kind.create(entity, state$, {
-                connection: this.deps.connection,
-                apiVersion: this.deps.apiVersion,
-            }),
+            value: component,
             enumerable: true,
             writable: true,
             configurable: true,
         });
         this.keyById.set(id, key);
         this.idByKey.set(key, id);
+        if (component instanceof BooleanStateComponent) component.setConnected(this.connected);
+        return isCurrent() && this.components[id] === component ? id : undefined;
     }
 
     /**
@@ -133,7 +193,13 @@ export class ComponentTable {
         return { id, known: this.keyById.get(id) === key };
     }
 
-    private stateFor(key: number): Observable<StateResponses> {
+    private stateFor(key: number, type: MessageTypes): Observable<StateResponses> {
+        if (this.deps.wireStateEvents$) {
+            return this.deps.wireStateEvents$.pipe(
+                filter((event) => event.type === type && event.state.key === key),
+                map((event) => event.state),
+            );
+        }
         return this.deps.stateEvents$.pipe(filter((state) => state.key === key));
     }
 }

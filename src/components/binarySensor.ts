@@ -1,9 +1,9 @@
-import { BaseComponent } from './base';
+import { BooleanStateComponent } from './booleanState';
 import { type BinarySensorEntity, type ComponentType } from './entities';
 import { type BinarySensorStateEvent } from './states';
 import { BinarySensorTypes } from './binarySensorTypes';
 
-export class BinarySensorComponent extends BaseComponent<BinarySensorEntity, BinarySensorStateEvent> {
+export class BinarySensorComponent extends BooleanStateComponent<BinarySensorEntity, BinarySensorStateEvent> {
     public get deviceClass(): BinarySensorTypes {
         return (this.listEntity.deviceClass as BinarySensorTypes) ?? BinarySensorTypes.NONE;
     }
