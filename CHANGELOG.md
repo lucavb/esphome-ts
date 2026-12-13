@@ -1,3 +1,16 @@
+# [5.5.0](https://github.com/lucavb/esphome-ts/compare/v5.4.0...v5.5.0) (2026-12-13)
+
+
+### Bug Fixes
+
+* **package:** build output for git installations ([98cde98](https://github.com/lucavb/esphome-ts/commit/98cde983de91a3521f7cd386b9fe6c529d22e8a6))
+
+
+### Features
+
+* **state:** expose connection-aware boolean freshness ([c97f0f4](https://github.com/lucavb/esphome-ts/commit/c97f0f41ca6bcfcfabd0008afe89b3256053d5bf))
+* **switch:** expose unknown switch state ([1811bcb](https://github.com/lucavb/esphome-ts/commit/1811bcbc1ef165bc2f0914d7b61c0e7be012f7e8))
+
 # [5.4.0](https://github.com/lucavb/esphome-ts/compare/v5.3.0...v5.4.0) (2026-11-26)
 
 
