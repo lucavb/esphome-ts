@@ -92,9 +92,9 @@ export class EspDevice {
     private readonly errors = new Subject<unknown>();
     /**
      * Device level failures: undecodable frames, password/encryption handshake
-     * problems such as InvalidPasswordError and InvalidEncryptionKeyError, and
-     * retryable EncryptionHandshakeError/ConnectionHandshakeError. Plain socket
-     * errors are available on the socket itself.
+     * problems, retryable connection failures, and rejected light
+     * colorBrightness property assignments. Plain socket errors are available
+     * on the socket itself.
      */
     public readonly error$: Observable<unknown>;
 
@@ -135,11 +135,24 @@ export class EspDevice {
             share(),
         );
         this.stateEvents$ = wireStateEvents$.pipe(map((event) => event.state));
+        const componentErrors = this.errors;
+        let reportingColorBrightnessError = false;
         this.componentTable = new ComponentTable({
             stateEvents$: this.stateEvents$,
             wireStateEvents$,
             connection: this.socket,
             apiVersion: this.apiVersion,
+            reportColorBrightnessError: (error) => {
+                // A host may synchronously retry a permanent rejection from
+                // error$. Report the root once, not recursively without bound.
+                if (reportingColorBrightnessError) return;
+                reportingColorBrightnessError = true;
+                try {
+                    componentErrors.next(error);
+                } finally {
+                    reportingColorBrightnessError = false;
+                }
+            },
         });
         this.components = this.componentTable.byId;
         // Subscribe in this order: terminal failures first, then frame handling

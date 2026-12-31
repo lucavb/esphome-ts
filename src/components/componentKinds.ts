@@ -34,7 +34,7 @@ import {
     type SensorEntity,
 } from './entities';
 import { FanComponent } from './fan';
-import { LightComponent } from './light';
+import { LightComponent, type ColorBrightnessRejectedError } from './light';
 import { SensorComponent } from './sensor';
 import { SwitchComponent } from './switch';
 
@@ -50,6 +50,7 @@ export type StateResponses =
 interface CreateDeps {
     readonly connection: CommandInterface;
     readonly apiVersion: ApiVersion;
+    readonly reportColorBrightnessError?: (error: ColorBrightnessRejectedError) => void;
 }
 
 interface ComponentKind<E extends ListEntity, S extends StateResponses> {
@@ -118,7 +119,8 @@ const kinds = {
         stateType: MessageTypes.LightStateResponse,
         decodeEntity: (payload) => ListEntitiesLightResponse.decode(payload),
         decodeState: (payload) => LightStateResponse.decode(payload),
-        create: (entity, state$, deps) => new LightComponent(entity, state$, deps.connection),
+        create: (entity, state$, deps) =>
+            new LightComponent(entity, state$, deps.connection, deps.reportColorBrightnessError),
     }),
     sensor: defineKind<SensorEntity, SensorStateResponse>({
         listType: MessageTypes.ListEntitiesSensorResponse,

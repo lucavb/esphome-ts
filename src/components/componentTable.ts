@@ -12,12 +12,14 @@ import {
 } from './componentKinds';
 import { type CommandInterface } from './commandInterface';
 import { type ListEntity } from './entities';
+import { type ColorBrightnessRejectedError } from './light';
 
 export interface ComponentTableDeps {
     readonly stateEvents$: Observable<StateResponses>;
     readonly wireStateEvents$?: Observable<Readonly<{ type: MessageTypes; state: StateResponses }>>;
     readonly connection: CommandInterface;
     readonly apiVersion: ApiVersion;
+    readonly reportColorBrightnessError?: (error: ColorBrightnessRejectedError) => void;
 }
 
 export interface ListFrameOutcome {
@@ -147,6 +149,7 @@ export class ComponentTable {
         const component = kind.create(entity, state$, {
             connection: this.deps.connection,
             apiVersion: this.deps.apiVersion,
+            reportColorBrightnessError: this.deps.reportColorBrightnessError,
         });
         if (!isCurrent()) {
             component.terminate();

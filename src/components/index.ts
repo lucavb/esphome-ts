@@ -17,7 +17,7 @@ export {
     type SensorEntity,
 } from './entities';
 export { type Hsv, type Rgb } from './interfaces';
-export { LightComponent } from './light';
+export { LightComponent, ColorBrightnessRejectedError, type ColorBrightnessRejection } from './light';
 export { SensorComponent } from './sensor';
 export {
     type BinarySensorStateEvent,

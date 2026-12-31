@@ -19,6 +19,7 @@ describe('package export surface', () => {
         expect(api.InvalidPasswordError).toBeDefined();
         expect(api.EncryptionError).toBeDefined();
         expect(api.ConnectionHandshakeError).toBeDefined();
+        expect(api.ColorBrightnessRejectedError).toBeDefined();
         expect(api.InvalidEncryptionKeyError).toBeDefined();
         expect(api.InvalidEncryptionKeyFormatError).toBeDefined();
         expect(api.EncryptionRequiredError).toBeDefined();
@@ -190,6 +191,7 @@ describe('package export surface', () => {
             'ClimateMode',
             'ClimatePreset',
             'ClimateSwingMode',
+            'ColorBrightnessRejectedError',
             'ColorMode',
             'ConnectionHandshakeError',
             'CoverComponent',
