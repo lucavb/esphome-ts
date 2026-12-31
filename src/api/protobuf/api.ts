@@ -877,6 +877,11 @@ export interface DeviceInfoResponse {
   /** The model of the board. For example NodeMCU */
   model: string;
   hasDeepSleep: boolean;
+  /**
+   * Wire field 13 is an implicit proto3 string in ESPHome. Preserve absence
+   * for compatibility with older senders; absence can also mean an empty name.
+   */
+  friendlyName?: string | undefined;
 }
 
 export interface ListEntitiesRequest {
@@ -1931,6 +1936,7 @@ function createBaseDeviceInfoResponse(): DeviceInfoResponse {
     compilationTime: "",
     model: "",
     hasDeepSleep: false,
+    friendlyName: undefined,
   };
 }
 
@@ -1956,6 +1962,9 @@ export const DeviceInfoResponse: MessageFns<DeviceInfoResponse> = {
     }
     if (message.hasDeepSleep !== false) {
       writer.uint32(56).bool(message.hasDeepSleep);
+    }
+    if (message.friendlyName !== undefined) {
+      writer.uint32(106).string(message.friendlyName);
     }
     return writer;
   },
@@ -2029,6 +2038,14 @@ export const DeviceInfoResponse: MessageFns<DeviceInfoResponse> = {
             message.hasDeepSleep = reader.bool();
             continue;
           }
+          case 13: {
+            if (tag !== 106) {
+              break;
+            }
+
+            message.friendlyName = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2070,6 +2087,11 @@ export const DeviceInfoResponse: MessageFns<DeviceInfoResponse> = {
         : isSet(object.has_deep_sleep)
         ? globalThis.Boolean(object.has_deep_sleep)
         : false,
+      friendlyName: isSet(object.friendlyName)
+        ? globalThis.String(object.friendlyName)
+        : isSet(object.friendly_name)
+        ? globalThis.String(object.friendly_name)
+        : undefined,
     };
   },
 
@@ -2096,6 +2118,9 @@ export const DeviceInfoResponse: MessageFns<DeviceInfoResponse> = {
     if (message.hasDeepSleep !== false) {
       obj.hasDeepSleep = message.hasDeepSleep;
     }
+    if (message.friendlyName !== undefined) {
+      obj.friendlyName = message.friendlyName;
+    }
     return obj;
   },
 
@@ -2111,6 +2136,7 @@ export const DeviceInfoResponse: MessageFns<DeviceInfoResponse> = {
     message.compilationTime = object.compilationTime ?? "";
     message.model = object.model ?? "";
     message.hasDeepSleep = object.hasDeepSleep ?? false;
+    message.friendlyName = object.friendlyName ?? undefined;
     return message;
   },
 };
