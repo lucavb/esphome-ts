@@ -84,6 +84,8 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
     private bindingRevision = 0;
 
     private readonly commandInPipeline: BehaviorSubject<boolean>;
+    private commandRevision = 0;
+    private handoffDepth = 0;
     private disposed = false;
 
     protected readonly teardown = new Subject<void>();
@@ -144,14 +146,26 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
         const revision = ++this.bindingRevision;
         this.terminatePreviousStateSubscription.next();
         if (this.disposed || revision !== this.bindingRevision) return;
+        let subscribing = true;
         state$
             .pipe(
-                tap((state: S) => this.state.next(state)),
-                tap(() => this.commandInPipeline.next(false)),
+                tap((state: S) => {
+                    const commandRevision = this.commandRevision;
+                    this.state.next(state);
+                    // Observers may synchronously send a new command in response
+                    // to this report. The report predates that command and must
+                    // not release the new command's pipeline slot.
+                    // A replacement Observable can replay a cached value while
+                    // being subscribed inside send(); that is not a reply.
+                    if (commandRevision === this.commandRevision && !(subscribing && this.handoffDepth > 0)) {
+                        this.commandInPipeline.next(false);
+                    }
+                }),
                 takeUntil(this.terminatePreviousStateSubscription),
                 takeUntil(this.teardown),
             )
             .subscribe();
+        subscribing = false;
     }
 
     public get ready(): boolean {
@@ -200,8 +214,19 @@ export abstract class BaseComponent<L extends ListEntity = ListEntity, S extends
                     if (data === undefined || this.disposed) {
                         return;
                     }
-                    this.commandInterface.sendEspMessage(type, data, this.teardown);
+                    const revision = ++this.commandRevision;
+                    // A supported Connection can synchronously deliver a state
+                    // from write(). Reserve first so that report can release it.
                     this.commandInPipeline.next(true);
+                    this.handoffDepth++;
+                    try {
+                        this.commandInterface.sendEspMessage(type, data, this.teardown);
+                    } catch (error) {
+                        if (!this.disposed && this.commandRevision === revision) this.commandInPipeline.next(false);
+                        throw error;
+                    } finally {
+                        this.handoffDepth--;
+                    }
                 }),
                 takeUntil(this.teardown),
             )
