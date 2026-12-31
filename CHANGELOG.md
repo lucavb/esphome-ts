@@ -1,3 +1,27 @@
+# [6.0.0](https://github.com/lucavb/esphome-ts/compare/v5.5.0...v6.0.0) (2026-12-31)
+
+
+* feat(light)!: reject unconfirmed color brightness writes ([a58b11b](https://github.com/lucavb/esphome-ts/commit/a58b11bc406d74d376fd2636ed5ecc3e8f6b3106))
+
+
+### Bug Fixes
+
+* **cover:** reject non-finite position and tilt values ([63d42f0](https://github.com/lucavb/esphome-ts/commit/63d42f034d47878ef047f8afbc65143d3ffa2a37))
+* **queue:** guard synchronous command handoff ([28d7c5c](https://github.com/lucavb/esphome-ts/commit/28d7c5ca67605195ddc7f412f7a2b06f8991c9b2))
+
+
+### Features
+
+* **api:** expose device friendly name ([dafa22f](https://github.com/lucavb/esphome-ts/commit/dafa22faa53e0bbe2f468aebe1bb2457cb682446))
+
+
+### BREAKING CHANGES
+
+* All standalone colorBrightness assignments and
+setColorBrightness calls are rejected, including on single-mode lights.
+Assignments log an error and may emit a device error event; callers must
+migrate instead of assuming these writes reach the device.
+
 # [5.5.0](https://github.com/lucavb/esphome-ts/compare/v5.4.0...v5.5.0) (2026-12-13)
 
 
