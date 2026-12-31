@@ -79,6 +79,24 @@ v5 replaces the exported inheritance-based socket stack with the `Connection` se
   `Object.is` per field) and emits only on actual changes — subscribers no longer see phantom
   re-emissions.
 
+## Unreleased: color-brightness behavior change
+
+Standalone `colorBrightness` assignments and `setColorBrightness(value)` now
+reject every request, including on single-mode lights, rather than risk switching
+an interlocked light into color mode. No such request is sent to the device.
+This is a breaking change and needs a major release or an explicit migration
+policy.
+
+Assignments report a `ColorBrightnessRejectedError` to `console.error` and, for
+an active `EspDevice`, to its `error$`. Nested notifications may be suppressed
+or coalesced to bound synchronous retries. `setColorBrightness(value)` returns
+its rejection directly. Hosts must bound asynchronous retries; a logger must not
+synchronously retry the same rejected assignment. Explicit `rgb` and `hsv`
+operations retain their existing behavior and may change the light's mode.
+
+See [the full migration and visibility notes](https://github.com/lucavb/esphome-ts/blob/main/docs/index.md#standalone-color-brightness-writes-fail-closed)
+for details and limitations.
+
 ## Development
 
 The protobuf layer in `src/api/protobuf/` is generated from the `.proto` files alongside it. After changing a `.proto` file, regenerate with:

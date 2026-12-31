@@ -682,10 +682,10 @@ describe('LightComponent', () => {
             expect(debugConnection.calls.length).toBe(0);
         });
 
-        it('drops a queued color brightness when the light reports white before it is sent', () => {
+        it('rejects color brightness immediately while another command is in flight', () => {
             component.setBrightness(75);
             expect(debugConnection.calls.length).toBe(1);
-            component.colorBrightness = 50;
+            expect(component.setColorBrightness(50).reason).toBe('mode-unconfirmed');
             expect(debugConnection.calls.length).toBe(1);
 
             nextState({ state: true, brightness: 1, colorMode: ColorMode.COLOR_MODE_COLD_WARM_WHITE });
@@ -738,13 +738,13 @@ describe('LightComponent', () => {
             expect(command.hasColorMode).toBe(false);
         });
 
-        it('sets color brightness without switching modes', () => {
-            component.colorBrightness = 25;
-            const command = decodeLastCommand();
-            expect(command.hasColorBrightness).toBe(true);
-            expect(command.colorBrightness).toBeCloseTo(0.25);
-            expect(command.hasColorMode).toBe(false);
-            expect(command.hasState).toBe(false);
+        it('rejects color brightness when an RGB report cannot prove the current mode', () => {
+            expect(component.setColorBrightness(25)).toEqual({
+                status: 'rejected',
+                value: 25,
+                reason: 'mode-unconfirmed',
+            });
+            expect(debugConnection.calls).toHaveLength(0);
         });
 
         it('applies color brightness to the reported rgb color', () => {
@@ -775,13 +775,11 @@ describe('LightComponent', () => {
             expect(component.getBrightness()).toBe(60);
         });
 
-        it('drops a queued color brightness after a queued switch to white', () => {
-            // The state frame that releases the queue predates the mode switch,
-            // so the builder must use the requested mode, not the reported one.
+        it('rejects color brightness when a switch to white is queued', () => {
             component.setBrightness(75);
             expect(debugConnection.calls.length).toBe(1);
             component.setColorMode(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
-            component.colorBrightness = 50;
+            expect(component.setColorBrightness(50).reason).toBe('mode-unconfirmed');
             expect(debugConnection.calls.length).toBe(1);
 
             nextState({
@@ -799,7 +797,7 @@ describe('LightComponent', () => {
             expect(modeCommand.hasColorBrightness).toBe(false);
         });
 
-        it('accepts color brightness again once the mode switch is reported', () => {
+        it('rejects color brightness even when the requested switch is reported', () => {
             component.setBrightness(75);
             component.setColorMode(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
             component.colorBrightness = 50;
@@ -811,7 +809,7 @@ describe('LightComponent', () => {
             });
             expect(debugConnection.calls.length).toBe(2);
 
-            // Confirm the switch, then return to RGB and let that land too.
+            // These matching reports cannot prove the commands were applied.
             nextState({
                 state: true,
                 brightness: 0.75,
@@ -827,11 +825,12 @@ describe('LightComponent', () => {
             });
             expect(debugConnection.calls.length).toBe(3);
 
-            component.colorBrightness = 40;
-            const command = decodeLastCommand();
-            expect(command.hasColorBrightness).toBe(true);
-            expect(command.colorBrightness).toBeCloseTo(0.4);
-            expect(command.hasState).toBe(false);
+            expect(component.setColorBrightness(40)).toEqual({
+                status: 'rejected',
+                value: 40,
+                reason: 'mode-unconfirmed',
+            });
+            expect(debugConnection.calls).toHaveLength(3);
         });
 
         it('drops a color brightness when a post-send frame still reports the old mode', () => {
@@ -847,24 +846,80 @@ describe('LightComponent', () => {
             expect(debugConnection.calls.length).toBe(1);
         });
 
-        it('keeps a color brightness queued before the mode switch', () => {
+        it('does not send color brightness after a later cold/warm white command', () => {
+            component.setColorMode(ColorMode.COLOR_MODE_RGB);
+            component.setColdWarmWhite({ coldWhite: 30, warmWhite: 70 });
+            component.colorBrightness = 50;
+
+            // This report releases both queued commands, but predates the
+            // cold/warm white command that is sent during the release.
+            nextState({ state: true, brightness: 0.75, colorMode: ColorMode.COLOR_MODE_RGB, colorBrightness: 1 });
+
+            expect(debugConnection.calls).toHaveLength(2);
+            const white = decodeLastCommand();
+            expect(white.hasColorMode).toBe(true);
+            expect(white.colorMode).toBe(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
+        });
+
+        it('drops color brightness after a white-channel command even without an earlier mode request', () => {
+            component.setBrightness(75);
+            component.setColdWarmWhite({ coldWhite: 30, warmWhite: 70 });
+            component.colorBrightness = 50;
+            nextState({ state: true, brightness: 0.75, colorMode: ColorMode.COLOR_MODE_RGB, colorBrightness: 1 });
+            expect(debugConnection.calls).toHaveLength(2);
+            expect(decodeLastCommand().colorMode).toBe(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
+        });
+
+        it('rejects color brightness after a later RGB command supersedes a white-mode request', () => {
+            component.setColorMode(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
+            component.rgb = { red: 0, green: 0, blue: 255 };
+            expect(component.setColorBrightness(50)).toEqual({
+                status: 'rejected',
+                value: 50,
+                reason: 'mode-unconfirmed',
+            });
+            nextState({ state: true, brightness: 0.75, colorMode: ColorMode.COLOR_MODE_RGB, colorBrightness: 1 });
+            expect(debugConnection.calls).toHaveLength(2);
+            const command = decodeLastCommand();
+            expect(command.hasColorMode).toBe(true);
+            expect(command.colorMode).toBe(ColorMode.COLOR_MODE_RGB);
+        });
+
+        it('accepts a repeated matching report before a later external white-mode report', () => {
+            const rgbState = {
+                state: true,
+                brightness: 1,
+                red: 1,
+                green: 0,
+                blue: 0,
+                colorMode: ColorMode.COLOR_MODE_RGB,
+                colorBrightness: 1,
+                coldWhite: 1,
+                warmWhite: 1,
+            };
+            component.hsv = { hue: 0, saturation: 100, value: 100 };
+            nextState(rgbState);
+            nextState({ state: true, brightness: 1, colorMode: ColorMode.COLOR_MODE_COLD_WARM_WHITE });
+            component.colorBrightness = 50;
+            expect(debugConnection.calls).toHaveLength(1);
+        });
+
+        it('rejects color brightness before a queued mode switch without delaying the switch', () => {
             component.setBrightness(75);
             expect(debugConnection.calls.length).toBe(1);
 
-            // Queued before the switch, so it is applied while the light is
-            // still in RGB; the switch must not hide the pending mode from it.
-            component.colorBrightness = 80;
+            expect(component.setColorBrightness(80)).toEqual({
+                status: 'rejected',
+                value: 80,
+                reason: 'mode-unconfirmed',
+            });
             component.setColorMode(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
             expect(debugConnection.calls.length).toBe(1);
 
             nextState({ state: true, brightness: 0.75, colorMode: ColorMode.COLOR_MODE_RGB, colorBrightness: 1 });
 
-            expect(debugConnection.calls.length).toBe(3);
-            const colorBrightness = LightCommandRequest.decode(new BinaryReader(debugConnection.calls[1][1]));
-            expect(colorBrightness.hasColorBrightness).toBe(true);
-            expect(colorBrightness.colorBrightness).toBeCloseTo(0.8);
-            expect(colorBrightness.hasColorMode).toBe(false);
-            const mode = LightCommandRequest.decode(new BinaryReader(debugConnection.calls[2][1]));
+            expect(debugConnection.calls.length).toBe(2);
+            const mode = LightCommandRequest.decode(new BinaryReader(debugConnection.calls[1][1]));
             expect(mode.hasColorMode).toBe(true);
             expect(mode.colorMode).toBe(ColorMode.COLOR_MODE_COLD_WARM_WHITE);
         });

@@ -44,6 +44,13 @@ different entities report the same nonempty object ID, the first keeps that dict
 later collisions use a key-derived fallback instead.
 Numeric entity keys are not guaranteed to remain the same across device changes.
 
+`device.deviceInfo?.friendlyName` exposes the device-level friendly name when field 13
+is present in a DeviceInfo response. `undefined` means the field was absent on the
+wire: older firmware may not send it, and a proto3 sender can also omit an empty
+value. It does not establish an entity's name or stable identity, especially for
+subdevices. Device info is the last received response and can remain stale during a
+disconnect until the next response arrives; do not use it as a liveness signal.
+
 ESPHome 2026.1 removed native API password authentication. For older devices a supplied password
 is still sent and a rejection is reported on `error$`; newer devices may not send an authentication
 response. Devices that use ESPHome's Noise transport encryption require `encryptionKey` instead of
@@ -169,7 +176,7 @@ Supports the following commands:
 - set and get the white channel (`white`) and the color temperature in mireds
   (`colorTemperature`); set the cold and warm white channel levels with
   `setColdWarmWhite` and read them with `coldWhite`/`warmWhite`
-- set and get the color brightness (`colorBrightness`)
+- read color brightness (`colorBrightness`); standalone writes are currently rejected as described below
 
 #### Color modes
 
@@ -238,14 +245,99 @@ brightness into the master and looks brighter. `setBrightness(0)` and a black
 is treated as zero. Lights without the brightness capability ignore
 `setBrightness`, including 0; use `turnOff`. A zero white level (`white = 0`, or
 `setColdWarmWhite({coldWhite: 0, warmWhite: 0})`) turns the light off when the
-selected white mode has no color channel to fall back on. `colorBrightness` is a
-modifier for the active RGB mode: setting it does not change the light's state
-or mode, and the component only sends it while an RGB-capable mode is active:
-firmware treats a positive value as an RGB request, which would switch an
-interlocked light back to color. Value getters report the
+selected white mode has no color channel to fall back on. Value getters report the
 channels the firmware stored for each mode; firmware keeps the inactive mode's
 channels, so consult `colorMode` to know which value is currently driving the
 light.
+
+#### Standalone color-brightness writes: fail closed
+
+**Behavior change:** assigning `colorBrightness`, or calling the new
+`setColorBrightness(value)`, currently rejects every standalone color-brightness
+write immediately, including zero and writes on devices advertising only one
+mode. No such request is queued or sent. This deliberately sacrifices
+availability: a state report can be stale even when it matches a requested mode,
+and the protocol provides neither a causal application acknowledgement nor an
+atomic "change brightness only if still RGB" command. A positive standalone
+color-brightness command could otherwise switch an interlocked white light to
+RGB. Reports, timeouts, reconnects, replacements, rebinds and component recreation
+do not make this API available again; this conservative implementation has no
+automatic confirmation or recovery path.
+
+Even a light advertising only one known RGB-capable mode remains blocked. In
+the supported firmware versions examined, a genuinely single-mode device
+selects that mode, but the current command interface can defer a send until
+after reconnect, before fresh discovery replaces old traits. It provides no
+per-send predicate at the actual Connection write or light-specific cancellation
+on rebind. The public `supportedColorModes` getter also filters unknown values,
+so it cannot by itself prove that the raw advertised list was a singleton.
+Restoring this safe subset requires a reviewed, generation-fenced handoff and
+cancellation contract; this release does not claim to have that contract.
+
+The existing property setter remains `void`, so assignment cannot return an
+outcome. Every rejected assignment logs a `ColorBrightnessRejectedError` to
+`console.error` synchronously, even if no one subscribes. For a light belonging
+to an active `EspDevice`, the same error is also emitted as an ordinary `next`
+value on that device's `error$`. A nested color-brightness error generated while
+the device is already notifying a color-brightness error is not emitted again
+on `error$`, even for another light on the same device. This bounds immediate
+retry cascades; unrelated device errors are not suppressed. A host that schedules
+new retries on later event-loop turns can still create a retry/log storm and must
+bound or stop its own retries. Each property
+assignment is still logged. The error is not thrown and does not terminate
+either observable. For a top-level property assignment, logging and the device
+error notification precede its per-light rejection event. Device error
+notifications are synchronous and can reenter
+user code; after `device.terminate()` its `error$` is complete, but a later
+setter call still logs. If an error observer itself terminates the device, later
+device error subscribers may not receive the in-progress notification. A
+directly constructed light has no device error stream and still logs. `key`,
+`value`, and `reason` identify the rejection. Logging can be redirected or
+suppressed by the host, so observing an actual message depends on its logging
+setup; a host logger that throws can interrupt notification and its exception
+propagates.
+
+To handle assignments programmatically, subscribe **before** assigning, or use
+the result-returning method instead:
+
+```typescript
+const sub = lights.colorBrightnessRejections$.subscribe((event) => {
+    console.warn(event.status, event.reason, event.value);
+});
+lights.colorBrightness = 50; // logs, emits device error$, and emits a rejection value
+const result = lights.setColorBrightness(50); // returns and emits a rejection value; no log or device error
+sub.unsubscribe();
+```
+
+Rejections are ordinary `next` values, not RxJS errors. Reasons are
+`mode-unconfirmed`, `unsupported`, `invalid-value`, or `terminated`. Per-light
+notifications are serialized: for a single synchronous cascade, the stream
+emits the original rejection and at most one coalesced latest nested rejection.
+Further rejections during that follow-up are not emitted. Each property
+assignment still logs, and each method call still returns its own result. A late
+subscriber receives only the last **emitted** value, which may not be the last
+attempt if notifications were coalesced or bounded; earlier values are not
+retained. The stream remains usable after `terminate()` so a later assignment
+can be reported as `terminated`; subscribers should unsubscribe when finished.
+The library does not catch exceptions thrown by consumer callbacks. No rejection
+event represents successful delivery or application. The result and event are
+synchronous because these particular writes are rejected before entering the
+existing asynchronous command queue; there is no later queue decision to report.
+
+This is a behavioral breaking change: formerly accepted assignments are now
+rejected, log to stderr by default, and add a new kind of device error event.
+The setter does not throw, including when used inside an RxJS observer; throwing
+there would ordinarily be reported asynchronously by RxJS as an unhandled
+consumer error. Exceptions thrown by consumer callbacks themselves remain under
+normal RxJS handling and are not intercepted. Treat this as requiring a major
+version or an explicit migration policy, not as a transparent patch update.
+
+This guard covers standalone writes made through this component instance only.
+It cannot retract commands previously handed to a socket or stop another client,
+device automation, or direct protocol sender from changing the light. Explicit
+`rgb`/`hsv` and mode-setting operations retain their existing behavior, including
+intentional mode changes and the color-brightness field they carry. In particular,
+they are not equivalent to a mode-preserving color-brightness write.
 
 Color temperature is reported and set in mireds. Firmware accepts
 `color_temperature` when the active mode has the color-temperature or

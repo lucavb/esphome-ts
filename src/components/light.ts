@@ -10,7 +10,7 @@ import { type Hsv, type Rgb } from './interfaces';
 import { type CommandInterface } from './commandInterface';
 import { ColorMode, LightCommandRequest } from '../api/protobuf/api';
 import { MessageTypes } from '../api/requestResponseMatching';
-import { type Observable, takeUntil } from 'rxjs';
+import { type Observable, ReplaySubject } from 'rxjs';
 import {
     ColorCapability,
     colorTemperatureToColdWarmWhite,
@@ -26,32 +26,44 @@ export const DEFAULT_NO_EFFECT = 'None';
 const clampPercent = (value: number): number => (Number.isFinite(value) ? Math.min(Math.max(value, 0), 100) : 0);
 const toProtocolLevel = (value: number): number => convertNumbers(clampPercent(value), 100, false);
 
-export class LightComponent extends BaseComponent<LightEntity, LightStateEvent> {
-    /**
-     * Mode switch requested through `setColorMode` and not yet confirmed by a
-     * state report. It is published when the command is actually sent, so a
-     * command queued ahead of the switch does not see it. The command queue can
-     * flush a mode switch and a later command in the same release, so a
-     * color-brightness write must consult this instead of the stale reported
-     * mode.
-     */
-    private pendingColorMode: ColorMode | undefined;
+export interface ColorBrightnessRejection {
+    readonly status: 'rejected';
+    readonly value: number;
+    readonly reason: 'terminated' | 'invalid-value' | 'unsupported' | 'mode-unconfirmed';
+}
 
-    constructor(listEntity: LightEntity, state: Observable<LightStateEvent>, commandInterface: CommandInterface) {
+/** A standalone color-brightness property assignment was not sent. */
+export class ColorBrightnessRejectedError extends Error {
+    public readonly reason: ColorBrightnessRejection['reason'];
+    public readonly value: number;
+
+    constructor(
+        public readonly key: number,
+        rejection: ColorBrightnessRejection,
+    ) {
+        super(`Color brightness for light ${key} was rejected: ${rejection.reason}`);
+        this.name = 'ColorBrightnessRejectedError';
+        this.reason = rejection.reason;
+        this.value = rejection.value;
+    }
+}
+
+export class LightComponent extends BaseComponent<LightEntity, LightStateEvent> {
+    private readonly colorBrightnessRejections = new ReplaySubject<ColorBrightnessRejection>(1);
+    private publishingColorBrightnessRejection = false;
+    private pendingColorBrightnessRejection?: ColorBrightnessRejection;
+    private reportingColorBrightnessError = false;
+
+    /** Rejections are values, never RxJS errors. Replays the last emitted value. */
+    public readonly colorBrightnessRejections$ = this.colorBrightnessRejections.asObservable();
+
+    constructor(
+        listEntity: LightEntity,
+        state: Observable<LightStateEvent>,
+        commandInterface: CommandInterface,
+        private readonly reportColorBrightnessError?: (error: ColorBrightnessRejectedError) => void,
+    ) {
         super(listEntity, state, commandInterface);
-        this.state$.pipe(takeUntil(this.teardown)).subscribe((state) => {
-            if (this.pendingColorMode === undefined) {
-                return;
-            }
-            // A frame arriving after the command went out can still predate the
-            // device applying it (transitions, another controller), so only a
-            // frame reporting the requested mode confirms the switch. A genuine
-            // refusal leaves the request pending, which suppresses
-            // color-brightness writes until the next setColorMode.
-            if (state.colorMode === this.pendingColorMode) {
-                this.pendingColorMode = undefined;
-            }
-        });
     }
 
     public turnOn(): void {
@@ -467,9 +479,8 @@ export class LightComponent extends BaseComponent<LightEntity, LightStateEvent> 
     }
 
     /**
-     * Color brightness, 0..100. Scales the RGB channels against the master
-     * brightness. A modifier for the active RGB mode: it does not change the
-     * light's state or mode.
+     * Reported color brightness, 0..100. Standalone assignments are rejected;
+     * observe colorBrightnessRejections$ or call setColorBrightness for a result.
      */
     public get colorBrightness(): number | undefined {
         const state = this.state.getValue();
@@ -480,26 +491,66 @@ export class LightComponent extends BaseComponent<LightEntity, LightStateEvent> 
     }
 
     public set colorBrightness(colorBrightness: number) {
-        if (!this.supportsColorMode || !this.supportsRgb || !Number.isFinite(colorBrightness)) {
+        const rejection = this.makeColorBrightnessRejection(colorBrightness);
+        const error = new ColorBrightnessRejectedError(this.key, rejection);
+        this.publishColorBrightnessRejection(rejection, error);
+    }
+
+    /** Rejects without queuing: uncorrelated reports cannot prove a safe mode. */
+    public setColorBrightness(value: number): ColorBrightnessRejection {
+        const rejection = this.makeColorBrightnessRejection(value);
+        this.publishColorBrightnessRejection(rejection);
+        return rejection;
+    }
+
+    private makeColorBrightnessRejection(value: number): ColorBrightnessRejection {
+        const reason = this.isTerminated
+            ? 'terminated'
+            : !Number.isFinite(value)
+              ? 'invalid-value'
+              : !this.supportsColorMode || !this.supportsRgb
+                ? 'unsupported'
+                : 'mode-unconfirmed';
+        return Object.freeze({ status: 'rejected', value, reason });
+    }
+
+    private publishColorBrightnessRejection(
+        rejection: ColorBrightnessRejection,
+        error?: ColorBrightnessRejectedError,
+    ): void {
+        if (this.publishingColorBrightnessRejection) {
+            // Set before callbacks: a deeper rejection must stay newer.
+            this.pendingColorBrightnessRejection = rejection;
+            // Property assignments are always logged, even when their stream
+            // notifications are coalesced or the device report is guarded.
+            if (error) this.reportRejectedColorBrightness(error);
             return;
         }
-        this.sendCommand(() => {
-            // A mode switch may be queued ahead of this command and the state
-            // still reports the old mode; prefer the requested mode until the
-            // device confirms or refutes it.
-            const colorMode = this.pendingColorMode ?? this.colorMode;
-            if (colorMode === undefined || !modeSupportsCapability(colorMode, ColorCapability.RGB)) {
-                // A positive color brightness counts as an RGB request in
-                // firmware, which would switch an interlocked light out of its
-                // white mode. Re-check at send time: a queued command may run
-                // after the device reported a different mode.
-                return undefined;
-            }
-            const command = this.emptyCommand();
-            command.hasColorBrightness = true;
-            command.colorBrightness = toProtocolLevel(colorBrightness);
-            return command;
-        });
+        this.publishingColorBrightnessRejection = true;
+        try {
+            // Send the device event before per-light observers can terminate it.
+            if (error) this.reportRejectedColorBrightness(error);
+            this.colorBrightnessRejections.next(rejection);
+            // At most one coalesced follow-up: an observer that retries every
+            // rejection must not recurse or create an endless synchronous loop.
+            const pending = this.pendingColorBrightnessRejection;
+            this.pendingColorBrightnessRejection = undefined;
+            if (pending) this.colorBrightnessRejections.next(pending);
+        } finally {
+            this.pendingColorBrightnessRejection = undefined;
+            this.publishingColorBrightnessRejection = false;
+        }
+    }
+
+    private reportRejectedColorBrightness(error: ColorBrightnessRejectedError): void {
+        console.error(error);
+        if (this.reportingColorBrightnessError) return;
+        this.reportingColorBrightnessError = true;
+        try {
+            this.reportColorBrightnessError?.(error);
+        } finally {
+            this.reportingColorBrightnessError = false;
+        }
     }
 
     /**
@@ -514,18 +565,10 @@ export class LightComponent extends BaseComponent<LightEntity, LightStateEvent> 
         if (!this.supportedColorModes.includes(colorMode)) {
             return;
         }
-        // This is the only mode-changing command whose payload does not pin a
-        // target mode; remember it when it actually goes out so a later
-        // color-brightness write is not built against the mode the device
-        // reported before the switch. Publishing it only at send time also
-        // keeps an earlier queued write on the still-active mode.
         const command = this.emptyCommand();
         command.hasColorMode = true;
         command.colorMode = colorMode;
-        this.sendCommand(() => {
-            this.pendingColorMode = colorMode;
-            return command;
-        });
+        this.send(command);
     }
 
     public availableEffects(): string[] {
