@@ -51,15 +51,17 @@ export class CoverComponent extends BaseComponent<CoverEntity, CoverStateEvent> 
         }
     }
 
+    /** Set the position; values that cannot be represented as finite float32 are ignored. */
     public setPosition(position: number): void {
-        if (this.usesLegacyProtocol || !this.supportsPosition) {
+        if (this.usesLegacyProtocol || !this.supportsPosition || !Number.isFinite(Math.fround(position))) {
             return;
         }
         this.sendCommand({ position });
     }
 
+    /** Set the tilt; values that cannot be represented as finite float32 are ignored. */
     public setTilt(tilt: number): void {
-        if (this.usesLegacyProtocol || !this.supportsTilt) {
+        if (this.usesLegacyProtocol || !this.supportsTilt || !Number.isFinite(Math.fround(tilt))) {
             return;
         }
         this.sendCommand({ tilt });
