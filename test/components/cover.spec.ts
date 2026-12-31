@@ -7,7 +7,7 @@ import {
     LegacyCoverCommand,
     LegacyCoverState,
 } from '../../src/api/protobuf/api';
-import { Subject } from 'rxjs';
+import { config, Subject } from 'rxjs';
 import { DebugConnection } from '../testHelpers/debugConnection';
 import { MessageTypes } from '../../src/api/requestResponseMatching';
 import { ProtocolVersion } from '../../src/api/protocolVersion';
@@ -129,6 +129,48 @@ describe('CoverComponent', () => {
         expect(tiltCommand.hasLegacyCommand).toBe(false);
         expect(tiltCommand.stop).toBe(false);
     });
+
+    it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+        'does not send non-finite cover position or tilt (%s)',
+        (value) => {
+            component.setPosition(value);
+            component.setTilt(value);
+            expect(debugConnection.calls).toHaveLength(0);
+        },
+    );
+
+    it.each([Number.MAX_VALUE, -Number.MAX_VALUE])(
+        'ignores float32-overflowing inputs without async errors (%s)',
+        async (value) => {
+            const errors: unknown[] = [];
+            const previous = config.onUnhandledError;
+            config.onUnhandledError = (error) => errors.push(error);
+            try {
+                component.setPosition(value);
+                component.setTilt(value);
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                expect(errors).toEqual([]);
+                expect(debugConnection.calls).toHaveLength(0);
+            } finally {
+                config.onUnhandledError = previous;
+            }
+        },
+    );
+
+    it.each([-1, 0, 1, 2, 3.4028234663852886e38, -3.4028234663852886e38, Number.MIN_VALUE])(
+        'preserves finite float32-compatible position and tilt inputs (%s)',
+        (value) => {
+            component.setPosition(value);
+            component.setTilt(value);
+            expect(debugConnection.calls).toHaveLength(2);
+            const position = CoverCommandRequest.decode(debugConnection.calls[0][1]);
+            const tilt = CoverCommandRequest.decode(debugConnection.calls[1][1]);
+            expect(position.hasPosition).toBe(true);
+            expect(position.position).toBe(Math.fround(value));
+            expect(tilt.hasTilt).toBe(true);
+            expect(tilt.tilt).toBe(Math.fround(value));
+        },
+    );
 
     it('sends nothing for unsupported position or tilt', () => {
         const statelessEntity: CoverEntity = {
