@@ -65,6 +65,89 @@ describe('LightComponent', () => {
             expect(debugConnection.calls.length).toBe(2);
         });
 
+        it('does not release a command sent by a state observer using the same report', () => {
+            const subscription = component.state$.subscribe((report) => {
+                if (report.state === false) component.turnOn();
+            });
+            stateObservable.next({ key: 9001, state: false });
+            expect(debugConnection.calls).toHaveLength(1);
+            expect(LightCommandRequest.decode(debugConnection.calls[0][1]).state).toBe(true);
+
+            component.turnOff();
+            expect(debugConnection.calls).toHaveLength(1);
+            stateObservable.next({ key: 9001, state: true });
+            expect(debugConnection.calls).toHaveLength(2);
+            expect(LightCommandRequest.decode(debugConnection.calls[1][1]).state).toBe(false);
+            subscription.unsubscribe();
+            component.terminate();
+        });
+
+        it('releases a queued observer command after the earlier in-flight command reports', () => {
+            component.turnOff();
+            const subscription = component.state$.subscribe((report) => {
+                if (report.state === false) component.turnOn();
+            });
+            stateObservable.next({ key: 9001, state: false });
+            expect(debugConnection.calls).toHaveLength(2);
+            expect(LightCommandRequest.decode(debugConnection.calls[1][1]).state).toBe(true);
+            component.turnOff();
+            expect(debugConnection.calls).toHaveLength(2);
+            stateObservable.next({ key: 9001, state: true });
+            expect(debugConnection.calls).toHaveLength(3);
+            expect(LightCommandRequest.decode(debugConnection.calls[2][1]).state).toBe(false);
+            subscription.unsubscribe();
+            component.terminate();
+        });
+
+        it('accepts a newer nested report after an observer has sent its command', () => {
+            const subscription = component.state$.subscribe((report) => {
+                if (report.state === false) {
+                    component.turnOn();
+                    stateObservable.next({ key: 9001, state: true });
+                }
+            });
+            stateObservable.next({ key: 9001, state: false });
+            component.turnOff();
+            expect(debugConnection.calls).toHaveLength(2);
+            expect(LightCommandRequest.decode(debugConnection.calls[1][1]).state).toBe(false);
+            subscription.unsubscribe();
+            component.terminate();
+        });
+
+        it('still releases an observer-queued command on the existing 30-second fallback', () => {
+            component.terminate();
+            vi.useFakeTimers();
+            try {
+                component = new LightComponent(listEntity, stateObservable, debugConnection);
+                const subscription = component.state$.subscribe((report) => {
+                    if (report.state === false) component.turnOn();
+                });
+                stateObservable.next({ key: 9001, state: false });
+                component.turnOff();
+                vi.advanceTimersByTime(29_999);
+                expect(debugConnection.calls).toHaveLength(1);
+                vi.advanceTimersByTime(1);
+                expect(debugConnection.calls).toHaveLength(2);
+                expect(LightCommandRequest.decode(debugConnection.calls[1][1]).state).toBe(false);
+                subscription.unsubscribe();
+                component.terminate();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('cancels an observer-queued command when the component terminates', () => {
+            const subscription = component.state$.subscribe((report) => {
+                if (report.state === false) component.turnOn();
+            });
+            stateObservable.next({ key: 9001, state: false });
+            component.turnOff();
+            component.terminate();
+            stateObservable.next({ key: 9001, state: true });
+            expect(debugConnection.calls).toHaveLength(1);
+            subscription.unsubscribe();
+        });
+
         it('provides information based on list entity', () => {
             expect(component.supportsBrightness).toBe(listEntity.supportsBrightness);
             expect(component.supportsRgb).toBe(listEntity.supportsRgb);
