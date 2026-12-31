@@ -180,6 +180,10 @@ message DeviceInfoResponse {
   string model = 6;
 
   bool has_deep_sleep = 7;
+
+  // Wire field 13 is an implicit proto3 string in ESPHome. Preserve absence
+  // for compatibility with older senders; absence can also mean an empty name.
+  optional string friendly_name = 13;
 }
 
 message ListEntitiesRequest {
